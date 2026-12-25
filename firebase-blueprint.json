@@ -1,0 +1,199 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile information synced from Google Auth.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified email address from Google Auth."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "User display name shown in the terminal header."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional profile avatar URL from Google Auth."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "TerminalState": {
+      "title": "TerminalState",
+      "description": "Per-user terminal preferences, paper trading cash balance, and bounded watchlist.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "NGN"],
+          "description": "Preferred portfolio valuation display currency."
+        },
+        "soundOn": {
+          "type": "boolean",
+          "description": "Whether synthesized alert chimes are enabled."
+        },
+        "tickSpeed": {
+          "type": "number",
+          "description": "Market feed cadence in milliseconds (0, 1500, or 3000)."
+        },
+        "cashUSD": {
+          "type": "number",
+          "description": "Available paper trading cash balance in USD."
+        },
+        "initialEquityUSD": {
+          "type": "number",
+          "description": "Starting equity baseline in USD for P&L calculation."
+        },
+        "milestoneReached": {
+          "type": "boolean",
+          "description": "Whether the profit milestone celebration has triggered."
+        },
+        "watchlist": {
+          "type": "array",
+          "description": "Bounded list of pinned ticker symbols (max 127 items)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when terminal state was last saved."
+        }
+      },
+      "required": [
+        "ownerId",
+        "currency",
+        "soundOn",
+        "tickSpeed",
+        "cashUSD",
+        "initialEquityUSD",
+        "milestoneReached",
+        "watchlist",
+        "updatedAt"
+      ]
+    },
+    "HoldingDoc": {
+      "title": "HoldingDoc",
+      "description": "Single paper trading position held by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9.\\-]+$",
+          "description": "Instrument ticker symbol (e.g., NVDA, BRK.B, DANGCEM)."
+        },
+        "qty": {
+          "type": "number",
+          "description": "Positive number of shares or units held."
+        },
+        "avgCostUSD": {
+          "type": "number",
+          "description": "Average cost basis per unit in USD."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the holding was last updated."
+        }
+      },
+      "required": ["ownerId", "symbol", "qty", "avgCostUSD", "updatedAt"]
+    },
+    "PriceAlertDoc": {
+      "title": "PriceAlertDoc",
+      "description": "Armed price threshold alert configured by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "id": {
+          "type": "number",
+          "description": "Numeric client identifier matching the UI alert list."
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9.\\-]+$",
+          "description": "Instrument ticker symbol."
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["ABOVE", "BELOW"],
+          "description": "Trigger direction relative to target price."
+        },
+        "target": {
+          "type": "number",
+          "description": "Positive trigger price in the asset's native currency."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the alert was created."
+        }
+      },
+      "required": ["ownerId", "id", "symbol", "condition", "target", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Strictly private user profile containing email and display details."
+    },
+    "/users/{userId}/terminal/state": {
+      "schema": { "$ref": "#/entities/TerminalState" },
+      "description": "User-scoped terminal configuration, cash balance, and bounded watchlist."
+    },
+    "/users/{userId}/holdings/{holdingId}": {
+      "schema": { "$ref": "#/entities/HoldingDoc" },
+      "description": "Individual paper trading holdings scoped to the owning user."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PriceAlertDoc" },
+      "description": "Armed price alerts scoped to the owning user."
+    }
+  }
+}

@@ -1,0 +1,183 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Global Primitive Helpers ───
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSymbol(sym) {
+      return sym is string && sym.size() >= 1 && sym.size() <= 16 && sym.matches('^[A-Z0-9.\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // ─── Validation Blueprints ───
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email == request.auth.token.email
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlist(listData) {
+      return listData is list
+        && listData.size() <= 127
+        && (listData.size() == 0 || isValidSymbol(listData[0]));
+    }
+
+    function isValidTerminalState(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'currency', 'soundOn', 'tickSpeed',
+          'cashUSD', 'initialEquityUSD', 'milestoneReached', 'watchlist', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'currency', 'soundOn', 'tickSpeed',
+          'cashUSD', 'initialEquityUSD', 'milestoneReached', 'watchlist', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.currency in ['USD', 'NGN']
+        && data.soundOn is bool
+        && data.tickSpeed is number && data.tickSpeed in [0, 1500, 3000]
+        && data.cashUSD is number && data.cashUSD >= 0 && data.cashUSD <= 1000000000
+        && data.initialEquityUSD is number && data.initialEquityUSD > 0 && data.initialEquityUSD <= 1000000000
+        && data.milestoneReached is bool
+        && isValidWatchlist(data.watchlist)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHolding(data, userId) {
+      return data.keys().hasAll(['ownerId', 'symbol', 'qty', 'avgCostUSD', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'symbol', 'qty', 'avgCostUSD', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && isValidSymbol(data.symbol)
+        && data.qty is number && data.qty > 0 && data.qty <= 1000000000
+        && data.avgCostUSD is number && data.avgCostUSD >= 0 && data.avgCostUSD <= 100000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPriceAlert(data, userId) {
+      return data.keys().hasAll(['ownerId', 'id', 'symbol', 'condition', 'target', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'id', 'symbol', 'condition', 'target', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.id is number && data.id > 0
+        && isValidSymbol(data.symbol)
+        && data.condition in ['ABOVE', 'BELOW']
+        && data.target is number && data.target > 0 && data.target <= 100000000
+        && data.createdAt is timestamp;
+    }
+
+    // ─── /users/{userId}/private/profile ───
+    match /users/{userId}/private/profile {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+    }
+
+    // ─── /users/{userId}/terminal/state ───
+    match /users/{userId}/terminal/state {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidTerminalState(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidTerminalState(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['soundOn', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['tickSpeed', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['watchlist', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['cashUSD', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['milestoneReached', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'soundOn', 'tickSpeed', 'cashUSD', 'initialEquityUSD', 'milestoneReached', 'watchlist', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+    }
+
+    // ─── /users/{userId}/holdings/{holdingId} ───
+    match /users/{userId}/holdings/{holdingId} {
+      allow get: if isValidId(userId) && isValidId(holdingId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidId(holdingId)
+        && isOwner(userId)
+        && isValidHolding(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidId(holdingId)
+        && isOwner(userId)
+        && isValidHolding(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().symbol == existing().symbol
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['qty', 'avgCostUSD', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && isValidId(holdingId) && isOwner(userId);
+    }
+
+    // ─── /users/{userId}/alerts/{alertId} ───
+    match /users/{userId}/alerts/{alertId} {
+      allow get: if isValidId(userId) && isValidId(alertId) && isOwner(userId);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidId(alertId)
+        && isOwner(userId)
+        && isValidPriceAlert(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(userId) && isValidId(alertId) && isOwner(userId);
+    }
+  }
+}

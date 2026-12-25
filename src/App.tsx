@@ -4,6 +4,7 @@ import {
   Bot,
   Filter,
   LayoutGrid,
+  LogOut,
   Newspaper,
   Search,
   Settings,
@@ -39,11 +40,19 @@ import {
   formatAssetPrice,
   formatPortfolioMoney,
   playChime,
-  readStorage,
   toUSD,
-  writeStorage,
 } from './utils/format';
+import { useAuth } from './context/AuthContext';
+import {
+  commitTradeToCloud,
+  createAlertDoc,
+  deleteAlertDoc,
+  loadOrSeedUserTerminalData,
+  resetUserTerminalData,
+  updateTerminalField,
+} from './lib/userStore';
 import { ConfettiCanvas } from './components/ConfettiCanvas';
+import { LoginScreen } from './components/LoginScreen';
 import { LottieIcon } from './components/LottieIcon';
 import { StockDetailDrawer } from './components/StockDetailDrawer';
 import { CommandPalette } from './components/CommandPalette';
@@ -81,6 +90,9 @@ const MOBILE_NAV: { id: PageId; label: string; icon: React.ComponentType<{ size?
 ];
 
 export default function App() {
+  const { user, authReady, signOutUser } = useAuth();
+  const uid = user?.uid ?? null;
+
   // Core Market Data
   const [indices, setIndices] = useState<MarketIndex[]>(() => createInitialIndices());
   const [assets, setAssets] = useState<Asset[]>(() => createInitialAssets());
@@ -95,25 +107,21 @@ export default function App() {
   const [moversTab, setMoversTab] = useState<MoversTab>('gainers');
   const [chartLoading, setChartLoading] = useState(false);
 
-  // Terminal Settings & Persistence
+  // Terminal Settings & Cloud Persistence
   const [marketOpen, setMarketOpen] = useState(true);
   const [tickSpeed, setTickSpeed] = useState(1500);
-  const [currency, setCurrency] = useState<CurrencyMode>(() => readStorage('pt_currency', 'USD'));
-  const [soundOn, setSoundOn] = useState<boolean>(() => readStorage('pt_sound', false));
-  const [watchlist, setWatchlist] = useState<string[]>(() =>
-    readStorage('pt_watchlist', DEFAULT_WATCHLIST)
-  );
-  const [alerts, setAlerts] = useState<PriceAlert[]>(() =>
-    readStorage('pt_alerts', DEFAULT_ALERTS)
-  );
-  const [portfolio, setPortfolio] = useState<PortfolioState>(() =>
-    readStorage('pt_portfolio', DEFAULT_PORTFOLIO)
-  );
+  const [currency, setCurrency] = useState<CurrencyMode>('USD');
+  const [soundOn, setSoundOn] = useState<boolean>(false);
+  const [watchlist, setWatchlist] = useState<string[]>(DEFAULT_WATCHLIST);
+  const [alerts, setAlerts] = useState<PriceAlert[]>(DEFAULT_ALERTS);
+  const [portfolio, setPortfolio] = useState<PortfolioState>(DEFAULT_PORTFOLIO);
+  const [dataReady, setDataReady] = useState(false);
 
   // UI Overlays & Feedback
   const [skeletonVisible, setSkeletonVisible] = useState(true);
   const [notifications, setNotifications] = useState<TerminalNotification[]>(INITIAL_NOTIFICATIONS);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [detailSymbol, setDetailSymbol] = useState<string | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -130,6 +138,7 @@ export default function App() {
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const notifWrapRef = useRef<HTMLDivElement>(null);
+  const accountWrapRef = useRef<HTMLDivElement>(null);
 
   // World Clocks
   const [clocks, setClocks] = useState({ los: '--:--:--', nyc: '--:--:--', ldn: '--:--:--' });
@@ -161,28 +170,54 @@ export default function App() {
     }, 3600);
   }, []);
 
-  // Persist localStorage
+  // Hydrate per-user state from Firestore when signed in; clear on sign-out
   useEffect(() => {
-    writeStorage('pt_watchlist', watchlist);
-  }, [watchlist]);
-  useEffect(() => {
-    writeStorage('pt_alerts', alerts);
-  }, [alerts]);
-  useEffect(() => {
-    writeStorage('pt_portfolio', portfolio);
-  }, [portfolio]);
-  useEffect(() => {
-    writeStorage('pt_currency', currency);
-  }, [currency]);
-  useEffect(() => {
-    writeStorage('pt_sound', soundOn);
-  }, [soundOn]);
+    if (!authReady) return;
+    if (!uid) {
+      setCurrency('USD');
+      setSoundOn(false);
+      setTickSpeed(1500);
+      setWatchlist(DEFAULT_WATCHLIST);
+      setAlerts(DEFAULT_ALERTS);
+      setPortfolio(DEFAULT_PORTFOLIO);
+      setNotifications(INITIAL_NOTIFICATIONS);
+      setCurrentPage('dashboard');
+      setAccountOpen(false);
+      setDataReady(false);
+      return;
+    }
 
-  // Initial 1-second Skeleton Handoff
-  useEffect(() => {
-    const t = window.setTimeout(() => setSkeletonVisible(false), 1000);
-    return () => clearTimeout(t);
-  }, []);
+    let cancelled = false;
+    setSkeletonVisible(true);
+    setDataReady(false);
+
+    void loadOrSeedUserTerminalData(uid)
+      .then((hydrated) => {
+        if (cancelled) return;
+        setCurrency(hydrated.currency);
+        setSoundOn(hydrated.soundOn);
+        setTickSpeed(hydrated.tickSpeed);
+        setWatchlist(hydrated.watchlist);
+        setPortfolio(hydrated.portfolio);
+        setAlerts(hydrated.alerts);
+        setDataReady(true);
+        window.setTimeout(() => {
+          if (!cancelled) setSkeletonVisible(false);
+        }, 350);
+      })
+      .catch((err) => {
+        console.error('Failed to hydrate terminal state:', err);
+        if (!cancelled) {
+          setDataReady(true);
+          setSkeletonVisible(false);
+          pushToast('Sync Error', 'Could not load cloud portfolio data.', 'red');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, uid, pushToast]);
 
   // World Clocks
   useEffect(() => {
@@ -200,9 +235,9 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
 
-  // Live Market Tick Loop
+  // Live Market Tick Loop (only active when signed in and hydrated)
   useEffect(() => {
-    if (tickSpeed <= 0 || !marketOpen || skeletonVisible) return;
+    if (!uid || !dataReady || tickSpeed <= 0 || !marketOpen || skeletonVisible) return;
 
     const timer = window.setInterval(() => {
       setIndices((prev) =>
@@ -290,6 +325,12 @@ export default function App() {
           if (triggeredNotifs.length > 0) {
             setAlerts(remaining);
             setNotifications((nPrev) => [...triggeredNotifs, ...nPrev]);
+            const remainingIds = new Set(remaining.map((r) => r.id));
+            currentAlerts.forEach((al) => {
+              if (!remainingIds.has(al.id) && uid) {
+                void deleteAlertDoc(uid, al.id).catch(console.error);
+              }
+            });
           }
         }
 
@@ -303,6 +344,9 @@ export default function App() {
           const totalPnlUSD = port.cashUSD + investedUSD - port.initialEquityUSD;
           if (totalPnlUSD >= 650) {
             setPortfolio((p) => ({ ...p, milestoneReached: true }));
+            if (uid) {
+              void updateTerminalField(uid, { milestoneReached: true }).catch(console.error);
+            }
             setMilestoneMsg(
               `Unrealized terminal gains surpassed ${formatPortfolioMoney(totalPnlUSD, currencyRef.current)}!`
             );
@@ -317,7 +361,7 @@ export default function App() {
     }, tickSpeed);
 
     return () => clearInterval(timer);
-  }, [marketOpen, pushToast, skeletonVisible, tickSpeed]);
+  }, [dataReady, marketOpen, pushToast, skeletonVisible, tickSpeed, uid]);
 
   // Outside Click Handlers for Search & Notifications Popover
   useEffect(() => {
@@ -327,6 +371,9 @@ export default function App() {
       }
       if (notifWrapRef.current && !notifWrapRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
+      }
+      if (accountWrapRef.current && !accountWrapRef.current.contains(e.target as Node)) {
+        setAccountOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -402,25 +449,29 @@ export default function App() {
 
   const toggleWatchlist = useCallback(
     (symbol: string) => {
-      setWatchlist((prev) => {
-        if (prev.includes(symbol)) {
-          pushToast('Removed from Watchlist', `${symbol} unpinned.`, 'red');
-          return prev.filter((s) => s !== symbol);
-        }
+      const exists = watchlist.includes(symbol);
+      const next = exists ? watchlist.filter((s) => s !== symbol) : [...watchlist, symbol];
+      setWatchlist(next);
+      if (exists) {
+        pushToast('Removed from Watchlist', `${symbol} unpinned.`, 'red');
+      } else {
         pushToast('Added to Watchlist', `${symbol} pinned to your watchlist.`, 'gold');
-        return [...prev, symbol];
-      });
+      }
+      if (uid) {
+        void updateTerminalField(uid, { watchlist: next }).catch(console.error);
+      }
     },
-    [pushToast]
+    [pushToast, uid, watchlist]
   );
 
   const toggleCurrency = useCallback(() => {
-    setCurrency((prev) => {
-      const next = prev === 'USD' ? 'NGN' : 'USD';
-      pushToast('Currency Switched', `Portfolio valuation now displayed in ${next}`, 'gold');
-      return next;
-    });
-  }, [pushToast]);
+    const next: CurrencyMode = currency === 'USD' ? 'NGN' : 'USD';
+    setCurrency(next);
+    pushToast('Currency Switched', `Portfolio valuation now displayed in ${next}`, 'gold');
+    if (uid) {
+      void updateTerminalField(uid, { currency: next }).catch(console.error);
+    }
+  }, [currency, pushToast, uid]);
 
   const toggleMarketSession = useCallback(() => {
     setMarketOpen((prev) => {
@@ -435,23 +486,27 @@ export default function App() {
   }, [pushToast]);
 
   const toggleSound = useCallback(() => {
-    setSoundOn((prev) => {
-      const next = !prev;
-      if (next) playChime(true, 880);
-      return next;
-    });
-  }, []);
+    const next = !soundOn;
+    setSoundOn(next);
+    if (next) playChime(true, 880);
+    if (uid) {
+      void updateTerminalField(uid, { soundOn: next }).catch(console.error);
+    }
+  }, [soundOn, uid]);
 
   const handleTickSpeedChange = useCallback(
     (ms: number) => {
       setTickSpeed(ms);
+      if (uid) {
+        void updateTerminalField(uid, { tickSpeed: ms }).catch(console.error);
+      }
       pushToast(
         'Feed Cadence Updated',
         ms ? `Tick interval set to ${ms / 1000}s` : 'Live feed paused',
         'gold'
       );
     },
-    [pushToast]
+    [pushToast, uid]
   );
 
   const executeTrade = useCallback(
@@ -474,58 +529,98 @@ export default function App() {
           );
           return false;
         }
-        setPortfolio((prev) => {
-          const existing = prev.holdings.find((h) => h.symbol === symbol);
-          const holdings = existing
-            ? prev.holdings.map((h) =>
-                h.symbol === symbol
-                  ? {
-                      ...h,
-                      qty: +(h.qty + qty).toFixed(4),
-                      avgCostUSD: (h.avgCostUSD * h.qty + totalUSD) / (h.qty + qty),
-                    }
-                  : h
-              )
-            : [...prev.holdings, { symbol, qty, avgCostUSD: unitUSD }];
-          return { ...prev, cashUSD: prev.cashUSD - totalUSD, holdings };
-        });
+        const existing = portfolio.holdings.find((h) => h.symbol === symbol);
+        const updatedHolding = existing
+          ? {
+              ...existing,
+              qty: +(existing.qty + qty).toFixed(4),
+              avgCostUSD: (existing.avgCostUSD * existing.qty + totalUSD) / (existing.qty + qty),
+            }
+          : { symbol, qty: +qty.toFixed(4), avgCostUSD: unitUSD };
+        const nextCash = Math.max(0, portfolio.cashUSD - totalUSD);
+        setPortfolio((prev) => ({
+          ...prev,
+          cashUSD: nextCash,
+          holdings: existing
+            ? prev.holdings.map((h) => (h.symbol === symbol ? updatedHolding : h))
+            : [...prev.holdings, updatedHolding],
+        }));
+        if (uid) {
+          void commitTradeToCloud(uid, nextCash, updatedHolding, null).catch(console.error);
+        }
       } else {
         const existing = portfolio.holdings.find((h) => h.symbol === symbol);
         if (!existing || existing.qty < qty) {
           pushToast('Insufficient Shares', `You do not hold ${qty} ${symbol}.`, 'red');
           return false;
         }
-        setPortfolio((prev) => {
-          const holdings = prev.holdings
-            .map((h) => (h.symbol === symbol ? { ...h, qty: +(h.qty - qty).toFixed(4) } : h))
-            .filter((h) => h.qty > 0);
-          return { ...prev, cashUSD: prev.cashUSD + totalUSD, holdings };
-        });
+        const nextQty = +(existing.qty - qty).toFixed(4);
+        const nextCash = portfolio.cashUSD + totalUSD;
+        const holdingToSave = nextQty > 0 ? { ...existing, qty: nextQty } : null;
+        setPortfolio((prev) => ({
+          ...prev,
+          cashUSD: nextCash,
+          holdings: prev.holdings
+            .map((h) => (h.symbol === symbol ? { ...h, qty: nextQty } : h))
+            .filter((h) => h.qty > 0),
+        }));
+        if (uid) {
+          void commitTradeToCloud(
+            uid,
+            nextCash,
+            holdingToSave,
+            holdingToSave ? null : symbol
+          ).catch(console.error);
+        }
       }
 
       playChime(soundOn, 740);
       pushToast('Order Executed', `${side} ${qty} ${symbol} filled`, 'green');
       return true;
     },
-    [assetMap, currency, portfolio.cashUSD, portfolio.holdings, pushToast, soundOn]
+    [assetMap, currency, portfolio.cashUSD, portfolio.holdings, pushToast, soundOn, uid]
   );
 
   const savePriceAlert = useCallback(
     (symbol: string, condition: 'ABOVE' | 'BELOW', target: number) => {
-      setAlerts((prev) => [...prev, { id: Date.now(), symbol, condition, target }]);
+      const nextAlert: PriceAlert = { id: Date.now(), symbol, condition, target };
+      setAlerts((prev) => [...prev, nextAlert]);
+      if (uid) {
+        void createAlertDoc(uid, nextAlert).catch(console.error);
+      }
       pushToast('Alert Armed', `Monitoring ${symbol} ${condition.toLowerCase()} ${target}`, 'gold');
     },
-    [pushToast]
+    [pushToast, uid]
   );
 
-  const deleteAlert = useCallback((id: number) => {
-    setAlerts((prev) => prev.filter((x) => x.id !== id));
-  }, []);
+  const deleteAlert = useCallback(
+    (id: number) => {
+      setAlerts((prev) => prev.filter((x) => x.id !== id));
+      if (uid) {
+        void deleteAlertDoc(uid, id).catch(console.error);
+      }
+    },
+    [uid]
+  );
 
   const resetTerminal = useCallback(() => {
-    localStorage.clear();
-    window.location.reload();
-  }, []);
+    setCurrency('USD');
+    setSoundOn(false);
+    setTickSpeed(1500);
+    setWatchlist(DEFAULT_WATCHLIST);
+    setAlerts(DEFAULT_ALERTS);
+    setPortfolio(DEFAULT_PORTFOLIO);
+    setNotifications(INITIAL_NOTIFICATIONS);
+    if (uid) {
+      void resetUserTerminalData(uid).catch(console.error);
+    }
+    pushToast('Account Reset', 'Portfolio, watchlist & alerts restored to defaults.', 'gold');
+  }, [pushToast, uid]);
+
+  const handleSignOut = useCallback(() => {
+    setAccountOpen(false);
+    void signOutUser();
+  }, [signOutUser]);
 
   const handleAskAi = useCallback((symbol: string) => {
     setCurrentPage('ai');
@@ -540,6 +635,35 @@ export default function App() {
   }, [assets, searchQuery]);
 
   const activeNavIndex = Math.max(0, NAV_ITEMS.findIndex((item) => item.id === currentPage));
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen w-full bg-[#04060c] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-[42px] h-[42px] rounded-[12px] bg-[#f5c451]/[0.15] border border-[#f5c451]/40 grid place-items-center animate-pulse">
+            <Activity size={21} className="text-[#f5c451]" />
+          </div>
+          <div className="text-[12px] text-[#94a3b8] tracking-[0.06em] font-semibold">
+            Loading Pulse Terminal…
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginScreen />;
+  }
+
+  const userDisplayName = user.displayName || user.email?.split('@')[0] || 'Trader';
+  const userEmail = user.email || '';
+  const userInitials = userDisplayName
+    .split(' ')
+    .map((p) => p[0])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
 
   return (
     <div className="min-h-screen w-full flex">
@@ -767,19 +891,69 @@ export default function App() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => navigateTo('portfolio')}
-              title="Institutional Desk"
-              className="flex items-center gap-2 p-1 sm:pr-2.5 rounded-full border border-white/[0.075] bg-white/[0.03] hover:border-[#f5c451]/[0.35] cursor-pointer transition-colors shrink-0"
-            >
-              <div className="w-[30px] h-[30px] rounded-full bg-gradient-to-br from-[#f5c451] to-[#b45309] text-[#04060c] font-extrabold text-[11px] grid place-items-center">
-                PT
-              </div>
-              <span className="hidden sm:inline text-[12px] font-semibold whitespace-nowrap">
-                Desk Pro
-              </span>
-            </button>
+            <div ref={accountWrapRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountOpen((v) => !v)}
+                title={userEmail}
+                className="flex items-center gap-2 p-1 sm:pr-2.5 rounded-full border border-white/[0.075] bg-white/[0.03] hover:border-[#f5c451]/[0.35] cursor-pointer transition-colors shrink-0"
+              >
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={userDisplayName}
+                    referrerPolicy="no-referrer"
+                    className="w-[30px] h-[30px] rounded-full object-cover border border-[#f5c451]/40"
+                  />
+                ) : (
+                  <div className="w-[30px] h-[30px] rounded-full bg-gradient-to-br from-[#f5c451] to-[#b45309] text-[#04060c] font-extrabold text-[11px] grid place-items-center">
+                    {userInitials || 'PT'}
+                  </div>
+                )}
+                <span className="hidden sm:inline text-[12px] font-semibold whitespace-nowrap max-w-[120px] truncate">
+                  {userDisplayName.split(' ')[0]}
+                </span>
+              </button>
+
+              {accountOpen && (
+                <div className="absolute right-0 top-[calc(100%+8px)] w-[240px] bg-[#0a0f1c]/[0.97] backdrop-blur-2xl border border-white/[0.08] rounded-[14px] shadow-[0_24px_60px_rgba(0,0,0,0.72)] p-2 z-[65]">
+                  <div className="px-2.5 py-2 border-b border-white/[0.075] mb-1.5">
+                    <div className="text-[13px] font-bold truncate">{userDisplayName}</div>
+                    <div className="text-[11px] text-[#94a3b8] truncate">{userEmail}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      navigateTo('portfolio');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[9px] text-[12.5px] text-left hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    <Wallet size={15} className="text-[#f5c451]" />
+                    <span>Portfolio</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      navigateTo('settings');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[9px] text-[12.5px] text-left hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    <Settings size={15} className="text-[#94a3b8]" />
+                    <span>Settings</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[9px] text-[12.5px] text-left text-[#ff8fa3] hover:bg-[#ff3b5c]/[0.12] cursor-pointer mt-1"
+                  >
+                    <LogOut size={15} />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -895,10 +1069,13 @@ export default function App() {
               soundOn={soundOn}
               currency={currency}
               tickSpeed={tickSpeed}
+              userName={userDisplayName}
+              userEmail={userEmail}
               onToggleSound={toggleSound}
               onToggleCurrency={toggleCurrency}
               onTickSpeedChange={handleTickSpeedChange}
               onResetTerminal={resetTerminal}
+              onSignOut={handleSignOut}
             />
           )}
         </main>

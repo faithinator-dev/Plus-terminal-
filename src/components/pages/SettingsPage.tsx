@@ -1,3 +1,4 @@
+import { LogOut, UserCircle2 } from 'lucide-react';
 import { CurrencyMode } from '../../types/terminal';
 import { HoldButton } from '../HoldButton';
 
@@ -5,20 +6,26 @@ interface SettingsPageProps {
   soundOn: boolean;
   currency: CurrencyMode;
   tickSpeed: number;
+  userName: string;
+  userEmail: string;
   onToggleSound: () => void;
   onToggleCurrency: () => void;
   onTickSpeedChange: (ms: number) => void;
   onResetTerminal: () => void;
+  onSignOut: () => void;
 }
 
 export function SettingsPage({
   soundOn,
   currency,
   tickSpeed,
+  userName,
+  userEmail,
   onToggleSound,
   onToggleCurrency,
   onTickSpeedChange,
   onResetTerminal,
+  onSignOut,
 }: SettingsPageProps) {
   return (
     <div className="page-fade">
@@ -76,11 +83,31 @@ export function SettingsPage({
           </div>
 
           <div className="pt-3 border-t border-white/[0.075]">
-            <div className="font-semibold mb-2 text-[#ff3b5c]">Reset Local Data</div>
+            <div className="font-semibold mb-2 text-[#ff3b5c]">Reset Account Data</div>
             <HoldButton durationMs={1500} variant="danger" onComplete={onResetTerminal}>
               Hold 1.5s to Reset Terminal Data
             </HoldButton>
           </div>
+        </div>
+
+        <div className="glass-card p-5 lg:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-full bg-[#f5c451]/15 border border-[#f5c451]/35 grid place-items-center shrink-0">
+              <UserCircle2 size={24} className="text-[#f5c451]" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-bold text-[14.5px] truncate">{userName}</div>
+              <div className="muted text-[12px] truncate">{userEmail}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="btn-ghost inline-flex items-center justify-center gap-2 !border-[#ff3b5c]/35 !text-[#ff8fa3] hover:!bg-[#ff3b5c]/15 shrink-0"
+          >
+            <LogOut size={15} />
+            <span>Sign out</span>
+          </button>
         </div>
 
         <div className="glass-card p-5">

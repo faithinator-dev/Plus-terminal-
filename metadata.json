@@ -1,0 +1,6 @@
+{
+  "name": "PULSE TERMINAL",
+  "description": "Markets. Intelligence. Speed. Multi-market trading terminal covering US equities, Nigerian Exchange (NGX), crypto, and commodities with live charting, screener, portfolio desk, alerts, news wire, and AI quant analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
